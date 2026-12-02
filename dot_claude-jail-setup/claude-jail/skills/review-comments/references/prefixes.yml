@@ -1,0 +1,104 @@
+# review comment prefixes, espanso match file
+# yaml-language-server: $schema=https://raw.githubusercontent.com/espanso/espanso/dev/schemas/match.schema.json
+#
+# the ​ (zero width space) after the severity is load bearing: a line starting with
+# `[nit]: text` is a markdown link reference definition and github swallows the whole line.
+# `[nit​]: text` renders as plain text.
+#
+# levels, lowest to highest: nit -> low -> med -> high -> crit, plus nice for praise
+# the replace text is the espanso default, the review-comments skill only takes the tag
+
+matches:
+  # nit (trivial, optional)
+  - trigger: ":nit"
+    replace: "[nit​]:"
+  - trigger: ":style"
+    replace: "[nit​-style]: minor styling or formatting note"
+  - trigger: ":spacing"
+    replace: "[nit​-spacing]: minor spacing or alignment issue"
+
+  # low (minor but actionable)
+  - trigger: ":commenta"
+    replace: "[low​-comment]: comment why this is done"
+  - trigger: ":commentd"
+    replace: "[low​-comment]: remove this comment"
+  - trigger: ":fmt"
+    replace: "[low​-fmt]: improve formatting"
+  - trigger: ":doca"
+    replace: "[low​-doc]: add documentation"
+  - trigger: ":docd"
+    replace: "[low​-doc]: remove this documentation"
+  - trigger: ":typo"
+    replace: "[low​-typo]: correct spelling:"
+  - trigger: ":nam"
+    replace: "[low​-naming]: naming could be improved"
+  - trigger: ":log"
+    replace: "[low​-log]: logging could be improved"
+  - trigger: ":msg"
+    replace: "[low​-msg]: message could be improved"
+  - trigger: ":cfg"
+    replace: "[low​-cfg]: minor config issue"
+
+  # med (important improvements)
+  - trigger: ":devx"
+    replace: "[med​-devx]: improve this for future maintenance"
+  - trigger: ":perf"
+    replace: "[med​-perf]: this reduces performance, use"
+  - trigger: ":tick"
+    replace: "[med​-tick]: create a ticket for this issue"
+  - trigger: ":cg"
+    replace: "[med​-cg]: this is against our coding guidelines, use"
+  - trigger: ":test"
+    replace: "[med​-test]: missing or insufficient tests"
+  - trigger: ":deps"
+    replace: "[med​-deps]: dependency could be improved"
+  - trigger: ":infra"
+    replace: "[med​-infra]: infrastructure could be improved"
+  - trigger: ":db"
+    replace: "[med​-db]: database query or model could be improved"
+  - trigger: ":api"
+    replace: "[med​-api]: api design could be improved"
+  - trigger: ":ui"
+    replace: "[med​-ui]: ui/ux could be improved"
+
+  # high (serious but not critical)
+  - trigger: ":cmplx"
+    replace: "[high​-cmplx]: code is too complex"
+  - trigger: ":th"
+    replace: "[high​-thread]: concurrency or thread safety concern"
+  - trigger: ":mem"
+    replace: "[high​-mem]: memory usage should be optimized"
+  - trigger: ":latency"
+    replace: "[high​-latency]: potential latency issue"
+  - trigger: ":cache"
+    replace: "[high​-cache]: caching or state management concern"
+
+  # crit (critical issues)
+  - trigger: ":logic"
+    replace: "[crit​-logic]: this logic does not handle all cases"
+  - trigger: ":bug"
+    replace: "[crit​-bug]: this is a bug"
+  - trigger: ":sec"
+    replace: "[crit​-sec]: critical security vulnerability"
+  - trigger: ":crash"
+    replace: "[crit​-crash]: could cause crash or data loss"
+  - trigger: ":data"
+    replace: "[crit​-data]: risk of data corruption"
+  - trigger: ":race"
+    replace: "[crit​-race]: critical race condition detected"
+  - trigger: ":ovf"
+    replace: "[crit​-ovf]: risk of buffer overflow"
+  - trigger: ":sql"
+    replace: "[crit​-sql]: risk of code or sql injection"
+  - trigger: ":auth"
+    replace: "[crit​-auth]: critical authentication or authorization issue"
+  - trigger: ":conf"
+    replace: "[crit​-conf]: critical misconfiguration"
+  - trigger: ":dep"
+    replace: "[crit​-dep]: critical dependency issue"
+  - trigger: ":n1"
+    replace: "[crit​-n+1]: this results in a n+1 query"
+
+  # praise
+  - trigger: ":nice"
+    replace: "[nice​]: this is a very nice solution! well done!"
