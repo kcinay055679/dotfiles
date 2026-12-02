@@ -10,6 +10,7 @@ export PATH="$HOME/.local/bin:$PATH"
 export PATH="$HOME/bin:$PATH"
 export PLANTUML_JAR=~/.local/bin/plantuml.jar
 export PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"
+export PATH="$HOME/.local/share/JetBrains/Toolbox/scripts/:$PATH"
 # Path
 
 # --- 3. Oh-My-Zsh Configuration ---
@@ -148,6 +149,19 @@ chats() {
     google-chrome-stable --profile-directory="$PROFILE" "${URLS[@]}"
 }
 
+
+# dockportless + compose with the same project name: pcts in the main checkout, pcts-feature-722 in a
+# worktree on branch feature/722-foo (no "/", dockportless writes <project>.json and compose needs lowercase)
+dpl() {
+  local project="$(git root-dir)"
+  # a linked worktree has its own git dir, the main checkout's git dir is the common one
+  if [[ "$(git rev-parse --path-format=absolute --git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ]]; then
+    local branch="$(git pwd)"
+    project="$project-${${branch%%-*}//\//-}"
+  fi
+  project="${(L)project}"
+  dockportless run "$project" docker compose -p "$project" "$@"
+}
 # --- 8. Aliases ---
 alias "sha384"="sha-384"
 alias "sha"="sha-384"
@@ -209,6 +223,9 @@ alias "dc"="docker compose"
 alias "dps"="docker ps"
 alias "dcu"="docker compose up"
 alias "dcd"="docker compose down"
+alias "dcda"="docker compose --profile '*' down "
+alias "dcdva"="dcda -v"
+alias "dcdav"="dcdva"
 alias "dcdv"="docker compose down -v"
 alias "dcud"="docker compose up -d"
 
@@ -239,6 +256,7 @@ alias ll="eza -la --icons=always --group-directories-first --git --octal-permiss
 alias lt="eza --tree --level=2 --icons=always --group-directories-first"
 alias screenshot='grim -g "$(slurp)" - | wl-copy --type image/png'
 alias zshrc="n ~/.zshrc"
+alias clip-save='wl-paste --type image/png > "screenshot-$(date +%Y-%m-%d-%H%M%S).png"'
 
 alias gitconfig="n ~/.gitconfig"
 
@@ -249,18 +267,12 @@ alias m=mise
 # --- 9. Final Loads ---
 fpath=($fpath ~/.oh-my-zsh/completions)
 
-# Java & Maven
-export MAVEN_OPTS="-Xmx8g" 
 # Thefuck
 eval $(thefuck --alias)
 
 
 # Fuzzyfinder
 [ -f ~/.fzf.zsh ] && source ~/.fzf.zsh
-
-
-# Zoxide (must be last)
-eval "$(zoxide init zsh)"
 
 eval "$(~/.local/bin/mise activate zsh)"
 
@@ -279,3 +291,8 @@ source <(ng completion script)
 
 # opencode
 export PATH=/home/yminder/.opencode/bin:$PATH
+
+# added by setup.sh: /home/yminder/.claude-jail-config/bin
+case ":$PATH:" in *":/home/yminder/.claude-jail-config/bin:"*) ;; *) export PATH="/home/yminder/.claude-jail-config/bin:$PATH" ;; esac
+export _ZO_DOCTOR=0
+eval "$(zoxide init zsh)"
