@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# claude-jail: start Claude Code inside fence with this workspace's committed policy.
+#
+# User-level, shared by all projects. Install it outside every path the jail
+# can write (~/.local/bin is write-denied in the base config); init-claude-jail.sh does:
+#   install -m 0755 claude-jail ~/.local/bin/claude-jail
+# Use:
+#   cd <workspace root> && claude-jail [claude args]
+#   cd <dir inside the root, e.g. an AoE worktree> \
+#     && CLAUDE_JAIL_ROOT=<workspace root> claude-jail [claude args]
+#   (AoE sets CLAUDE_JAIL_ROOT per project through its profile `environment`.)
+#
+# fence always starts from the workspace root, so fence's "." (resolved
+# against fence's own cwd) is the root: every repo and sibling worktree in it
+# is writable, nothing outside it. Claude starts in the directory claude-jail
+# was called from.
+#
+# The root is never searched for (no walking up to the nearest fence.jsonc):
+# a planted fence.jsonc, or one the agent commits in a project repo, would
+# otherwise become the policy. It is $PWD, or CLAUDE_JAIL_ROOT set by the host
+# (aoe config), never by the agent.
+set -euo pipefail
+
+workdir="$(realpath -e -- "$PWD")"
+root="$(realpath -e -- "${CLAUDE_JAIL_ROOT:-$PWD}")"
+case "$workdir/" in
+  "$root"/*) ;;
+  *) echo "claude-jail: $workdir is not inside the workspace root $root" >&2; exit 1 ;;
+esac
+
+# 1. Only run the committed (MR-reviewed) policy, passed explicitly so a
+#    planted fence.jsonc elsewhere can never be picked up.
+#    git runs with repo-controlled code paths disabled; --no-filters skips
+#    clean/smudge filters from .gitattributes.
+gd() { local d=$1; shift; git -C "$d" -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+g() { gd "$root" "$@"; }
+
+toplevel="$(g rev-parse --show-toplevel 2>/dev/null)" \
+  || { echo "claude-jail: $root is not a git repository" >&2; exit 1; }
+[[ "$(realpath -e -- "$toplevel")" == "$root" ]] \
+  || { echo "claude-jail: $root is not the top level of its repository" >&2; exit 1; }
+
+policy="$root/fence.jsonc"
+[[ -f "$policy" ]] || { echo "claude-jail: no fence.jsonc in $root" >&2; exit 1; }
+policy_rev="$(g rev-parse --verify --quiet HEAD:fence.jsonc)" \
+  || { echo "claude-jail: fence.jsonc is not committed in HEAD" >&2; exit 1; }
+[[ "$policy_rev" == "$(g hash-object --no-filters -- fence.jsonc)" ]] \
+  || { echo "claude-jail: fence.jsonc differs from HEAD; review and commit it first" >&2; exit 1; }
+
+# 1b. User-level base config ("extends": "@base"). Path as fence resolves it
+#     on Linux: $XDG_CONFIG_HOME/fence (default ~/.config/fence), fence.jsonc
+#     before fence.json. If it is missing, fence silently falls back to its
+#     empty default config (no denyRead, no domains): refuse instead.
+#     If ~/.config/fence is a git repository (e.g. dotfiles), it must match
+#     its HEAD, like the project policy.
+base_dir="${XDG_CONFIG_HOME:-$HOME/.config}/fence"
+base=""
+for n in fence.jsonc fence.json; do
+  [[ -f "$base_dir/$n" ]] && { base="$base_dir/$n"; break; }
+done
+[[ -n "$base" ]] || { echo "claude-jail: no user-level base config in $base_dir" >&2; exit 1; }
+base_rev="$(git hash-object --no-filters -- "$base")"
+if base_top="$(gd "$base_dir" rev-parse --show-toplevel 2>/dev/null)"; then
+  base_rel="$(realpath --relative-to="$base_top" -- "$base")"
+  [[ "$(gd "$base_dir" rev-parse --verify --quiet "HEAD:$base_rel")" == "$base_rev" ]] \
+    || { echo "claude-jail: $base differs from HEAD of $base_top; commit it first" >&2; exit 1; }
+fi
+
+# 2. Claude Code profile for jailed sessions, shared by all projects (login,
+#    history, settings). Must match allowWrite in the user-level base and
+#    agent_config_dir in the aoe config. Hooks or settings one project's
+#    agent writes here run in every project's jail (accepted trade-off).
+#    Never start this profile outside the jail: the agent can write to it.
+jail_cfg="${CLAUDE_JAIL_CONFIG_DIR:-$HOME/.claude-jail-setup/claude-jail}"
+mkdir -p "$jail_cfg"
+
+# 3. Monitor log outside /tmp.
+logdir="${XDG_STATE_HOME:-$HOME/.local/state}/fence"
+mkdir -p "$logdir"
+log="$logdir/claude-$(date +%Y%m%dT%H%M%S).log"
+echo "claude-jail: root $root, workdir $workdir, profile $jail_cfg" >&2
+echo "claude-jail: policy HEAD:fence.jsonc (${policy_rev:0:12}), base $base (${base_rev:0:12})" >&2
+echo "claude-jail: log $log" >&2
+
+# 3b. Runs INSIDE the jail, then replaces itself with claude. Java ignores
+#     HTTPS_PROXY, so Maven gets fence's proxy explicitly, and Maven's user
+#     home (settings.xml, local repository, mvnw downloads) moves to
+#     $CLAUDE_CONFIG_DIR/maven/.m2 instead of ~/.m2. settings.xml is rewritten
+#     every session, because the proxy port can change. Finally it changes to
+#     the caller's directory, so Claude starts there while fence's "." stays
+#     the root.
+read -r -d '' jail_init <<'EOF' || true
+p=${HTTPS_PROXY:-${https_proxy:-}}; p=${p#*://}; p=${p%%/*}
+mvn_home="$CLAUDE_CONFIG_DIR/maven"
+opts="-Duser.home=$mvn_home"
+if [ -n "$p" ]; then
+  h=${p%:*}; n=${p##*:}
+  mkdir -p "$mvn_home/.m2"
+  cat > "$mvn_home/.m2/settings.xml" <<XML
+<settings><proxies>
+  <proxy><id>fence-https</id><protocol>https</protocol><host>$h</host><port>$n</port><nonProxyHosts>localhost|127.0.0.1</nonProxyHosts></proxy>
+  <proxy><id>fence-http</id><protocol>http</protocol><host>$h</host><port>$n</port><nonProxyHosts>localhost|127.0.0.1</nonProxyHosts></proxy>
+</proxies></settings>
+XML
+  opts="$opts -Dhttps.proxyHost=$h -Dhttps.proxyPort=$n -Dhttp.proxyHost=$h -Dhttp.proxyPort=$n"
+fi
+export MAVEN_OPTS="$opts${MAVEN_OPTS:+ $MAVEN_OPTS}" MAVEN_USER_HOME="$mvn_home/.m2"
+cd "$CLAUDE_JAIL_WORKDIR" || exit 1
+unset CLAUDE_JAIL_WORKDIR CLAUDE_JAIL_ROOT
+exec claude "$@"
+EOF
+
+# 4. Drop desktop-session sockets and tokens from the environment.
+#    Defense in depth only: a process can hard-code socket paths, so the
+#    filesystem denies in fence.jsonc are the actual control.
+#    CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is removed because it forces Claude
+#    Code's own bwrap sandbox, which cannot nest inside fence.
+#    fence runs from the root: its "." and relative paths resolve there.
+marker="$logdir/.session-start-$$"
+touch "$marker"
+rc=0
+cd "$root"
+env \
+  -u SSH_AUTH_SOCK -u SSH_AGENT_PID -u GPG_AGENT_INFO \
+  -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY \
+  -u GITLAB_TOKEN -u GITHUB_TOKEN -u GH_TOKEN \
+  -u CLAUDE_CODE_SUBPROCESS_ENV_SCRUB \
+  CLAUDE_CONFIG_DIR="$jail_cfg" \
+  CLAUDE_JAIL_WORKDIR="$workdir" \
+  fence --settings "$policy" -m --fence-log-file "$log" -- sh -c "$jail_init" claude-jail "$@" || rc=$?
+
+# 5. Post-session review. denyWrite patterns only cover paths that exist at
+#    launch (observed: a fence.jsonc in a NEW subdirectory was writable), so
+#    list config files the session created anywhere in the tree. Each one is
+#    loaded if fence, claude or the build tool is later started from its
+#    directory.
+planted="$(find "$root" -xdev \( -name .git -o -name node_modules -o -name build -o -name target \) -prune -o \
+  \( -name fence.json -o -name fence.jsonc -o -name .mcp.json -o -name .claude \
+     -o -name .envrc -o -name .agent-of-empires -o -name .aoe \
+     -o -name gradle-wrapper.properties -o -name maven-wrapper.properties \) \
+  -newer "$marker" -print 2>/dev/null || true)"
+
+# 5b. Worktree pointers changed during the session. Worktrees created by the
+#     host while this session ran were not protected in it. `git worktree add`
+#     on the host also shows up here (false positive): check what you created.
+gitptr="$( { find "$root" -xdev -mindepth 2 -maxdepth 2 -name .git -type f -newer "$marker" -print
+             find "$root" -xdev -mindepth 5 -maxdepth 5 -path '*/.git/worktrees/*' \
+               \( -name commondir -o -name gitdir -o -name config.worktree \) -newer "$marker" -print
+           } 2>/dev/null || true)"
+rm -f -- "$marker"
+
+echo >&2
+if [[ -n "$planted" ]]; then
+  echo "claude-jail: WARNING: config files created or changed during the session:" >&2
+  printf '%s\n' "$planted" | sed 's/^/  /' >&2
+fi
+if [[ -n "$gitptr" ]]; then
+  echo "claude-jail: WARNING: git worktree pointers changed during the session." >&2
+  echo "  Do not run git in these worktrees until checked (cat each file):" >&2
+  printf '%s\n' "$gitptr" | sed 's/^/  /' >&2
+fi
+echo "claude-jail: review before running anything from this repo outside the jail:" >&2
+g status --short >&2 || true
+if [[ "$workdir" != "$root" ]]; then
+  if [[ -n "$gitptr" ]]; then
+    echo "claude-jail: skipped git status in $workdir (pointers changed, see above)" >&2
+  else
+    echo "claude-jail: $workdir:" >&2
+    gd "$workdir" status --short >&2 || true
+  fi
+fi
+exit "$rc"

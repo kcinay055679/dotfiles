@@ -1,0 +1,158 @@
+// User-level fence config: ~/.config/fence/fence.jsonc (Linux:
+// $XDG_CONFIG_HOME/fence, default ~/.config/fence). Single source of truth
+// for every jail; project policies (<project root>/fence.jsonc) extend it
+// with "extends": "@base" and add only project-specific rules. Also used by
+// any plain `fence` run without a project fence.jsonc.
+//
+// Part 1: fence's "code" template, reduced. Part 2: claude-jail rules that
+// apply to every project.
+//
+// Copy of fence's built-in "code" template (fencesandbox/fence@737751a,
+// internal/templates/code.json) with allowWrite reduced to an allowlist.
+// Reason: extends merges arrays by append; a child cannot remove the
+// template's ~/.config/**, ~/.local/share/** etc., which hold files the host
+// executes outside the jail (systemd user units, autostart, nvim, sway, aoe).
+// After every fence upgrade: diff against `fence config show --template code`.
+// claude-jail refuses to start if this file is missing (fence would then
+// silently fall back to its empty default config: no denyRead, no domains),
+// and, if ~/.config/fence is a git repository, unless it matches its HEAD.
+// Inside the jail it is write-protected by "~/.config/fence" in denyWrite.
+{
+  "allowPty": true,
+  "network": {
+    "allowedDomains": [
+      "api.openai.com", "*.anthropic.com", "api.githubcopilot.com",
+      "generativelanguage.googleapis.com", "api.mistral.ai", "api.cohere.ai",
+      "api.together.xyz", "openrouter.ai", "api.morphllm.com", "api.minimax.io",
+      "api.minimaxi.com", "*.amazonaws.com", "opencode.ai", "api.opencode.ai",
+      "ampcode.com", "*.ampcode.com", "*.factory.ai", "api.workos.com",
+      "*.cursor.sh", "data.charm.land", "catwalk.charm.sh", "*.githubcopilot.com",
+      "github.com", "api.github.com", "raw.githubusercontent.com",
+      "codeload.github.com", "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com", "gitlab.com",
+      "registry.npmjs.org", "*.npmjs.org", "registry.yarnpkg.com", "pypi.org",
+      "files.pythonhosted.org", "crates.io", "static.crates.io", "index.crates.io",
+      "proxy.golang.org", "sum.golang.org", "formulae.brew.sh", "models.dev"
+    ],
+    "deniedDomains": [
+      "169.254.169.254", "metadata.google.internal", "instance-data.ec2.internal",
+      "statsig.anthropic.com", "*.sentry.io"
+    ],
+    "allowLocalBinding": true,
+    "allowLocalOutbound": true
+  },
+  "env": {"_ZO_DOCTOR": "0"},
+
+  "filesystem": {
+    "allowWrite": [
+      // "." resolves against fence's cwd, not this file's directory.
+      // claude-jail always starts fence in the project root.
+      ".",
+      "/tmp",
+      "~/.npm/_cacache",
+      "~/.npm/_npx",
+      // Add further caches only after `fence -m` shows a denial, and never a
+      // directory containing executable config (e.g. ~/.gradle/init.d, */bin).
+
+      // Claude Code profile of all jailed sessions (CLAUDE_CONFIG_DIR, set by
+      // claude-jail; also holds Maven's user home). Shared by all projects on
+      // purpose: hooks or settings one project's agent writes here run in
+      // every project's jail. Must equal aoe's agent_config_dir.
+      "~/.claude-jail-setup/claude-jail"
+    ],
+
+    "denyRead": [
+      // From the "code" template.
+      "~/.ssh/id_*", "~/.ssh/config", "~/.ssh/*.pem", "~/.gnupg/**", "~/.aws/**",
+      "~/.config/gcloud/**", "~/.kube/**", "~/.docker/**", "~/.pypirc", "~/.netrc",
+      "~/.git-credentials", "~/.cargo/credentials", "~/.cargo/credentials.toml",
+
+      // Per-user runtime sockets. Contains the D-Bus session bus (through
+      // systemd --user a process can start new processes OUTSIDE the jail),
+      // ssh-agent, gpg-agent, gnome-keyring and Wayland.
+      "/run/user",
+      // X11 sockets. XWayland apps (e.g. IntelliJ) accept synthetic keyboard
+      // input from any X11 client.
+      "/tmp/.X11-unix",
+      // aoe: daemon/api.sock accepts CLI commands without a token (can start
+      // UNSANDBOXED sessions), serve.token, aoe config and profiles.
+      // Hidden = also unwritable.
+      "~/.config/agent-of-empires",
+      // Plaintext git / GitLab tokens.
+      "~/.config/glab-cli",
+      // Host Claude Code profile (jail profiles live in ~/.claude-jail-setup).
+      "~/.claude",
+      "~/.claude.json",
+      "~/.gnupg",
+      // Host Maven config; claude-jail moves Maven's user home into the
+      // project's jail profile.
+      "~/.m2", "~/.mavenrc"
+    ],
+
+    "denyWrite": [
+      // From the "code" template.
+      "**/.env", "**/.env.*", "**/*.key", "**/*.pem", "**/*.p12", "**/*.pfx",
+
+      // Policy files: the agent must not weaken its own sandbox, tool
+      // permissions or MCP server set. Changes go through a human MR.
+      "**/fence.jsonc",
+      "**/fence.json",
+      // This file (the "@base") and the fallback of plain `fence` runs.
+      // Directory form, like **/.claude (observed to cover new files).
+      "~/.config/fence",
+      // The whole .claude directory, not only settings.json.
+      // settings.local.json takes precedence over settings.json, and Claude
+      // Code loads and runs hooks/, agents/, commands/ and skills/ from it.
+      // Cost: "don't ask again" approvals no longer persist across sessions.
+      "**/.claude",
+      "**/.mcp.json",
+      // Host Claude Code profile, loaded by unsandboxed `claude` runs.
+      "~/.claude",
+      "~/.claude.json",
+      // Files the host executes later, outside the jail.
+      "**/.git/config",
+      "**/.git/hooks",
+      // Submodule git dirs: host git run inside a submodule reads config and
+      // runs hooks from .git/modules/<name>/.
+      "**/.git/modules/*/config",
+      "**/.git/modules/*/hooks",
+      // Worktree pointers. Host git in a worktree follows its .git FILE
+      // (gitdir:) and the admin dir's commondir; rewriting either points host
+      // git at a config the agent controls. A bare "**/.git" would also match
+      // the repos' .git directories and block all commits, so worktrees are
+      // matched by the name shape set in aoe's path_template (<repo>-wt-<branch>).
+      // Observed: denyWrite only covers paths that exist when fence starts; a
+      // worktree created while a session runs is NOT protected in that session.
+      "**/*-wt-*/.git",
+      "**/.git/worktrees/*/commondir",
+      "**/.git/worktrees/*/gitdir",
+      "**/.git/worktrees/*/config.worktree",
+      // aoe: repo config [hooks] run on the host (behind a trust prompt).
+      "**/.agent-of-empires",
+      "**/.aoe",
+      "~/.gitconfig",
+      "~/.config/git",
+      // Installed claude-jail and other user binaries.
+      "~/.local/bin"
+    ]
+  },
+
+  "command": {
+    // Enforce multi-word denies on processes Claude spawns, not only on the
+    // top-level command. Linux only; fence fails closed if it cannot inspect
+    // an exec. Inherited by projects (string fields: override wins if set).
+    "runtimeExecPolicy": "argv",
+    "useDefaults": true,
+    "deny": [
+      "git push", "git reset", "git clean", "git checkout --", "git rebase", "git merge",
+      "npm publish", "pnpm publish", "yarn publish", "cargo publish", "twine upload",
+      "gem push", "sudo",
+      "gh pr create", "gh pr merge", "gh pr close", "gh pr reopen", "gh pr review",
+      "gh pr comment", "gh release create", "gh release delete", "gh repo create",
+      "gh repo fork", "gh repo delete", "gh issue create", "gh issue close",
+      "gh issue comment", "gh gist create", "gh workflow run", "gh api",
+      "gh auth login", "gh secret set", "gh secret delete", "gh variable set",
+      "gh variable delete"
+    ]
+  }
+}
